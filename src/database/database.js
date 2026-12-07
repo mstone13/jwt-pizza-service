@@ -60,7 +60,7 @@ class DB {
     try {
       const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
       const user = userResult[0];
-      if (!user || (password && !(await bcrypt.compare(password, user.password)))) {
+      if (!user || typeof password !== 'string' || password.length < 1 || !(await bcrypt.compare(password, user.password))) {
         throw new StatusCodeError('unknown user', 404);
       }
 
@@ -78,26 +78,38 @@ class DB {
   async updateUser(userId, name, email, password) {
     const connection = await this.getConnection();
     try {
-      const params = [];
+      const updates = [];
+      const values = [];
+
       if (password) {
         const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+        updates.push('password=?');
+        values.push(hashedPassword);
       }
+
       if (email) {
-        params.push(`email='${email}'`);
+        updates.push('email=?');
+        values.push(email);
       }
+
       if (name) {
-        params.push(`name='${name}'`);
+        updates.push('name=?');
+        values.push(name);
       }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(', ')} WHERE id=${userId}`;
-        await this.query(connection, query);
+
+      if (updates.length > 0) {
+        values.push(userId);
+
+        const query = `UPDATE user SET ${updates.join(', ')} WHERE id=?`;
+        await this.query(connection, query, values);
       }
-      return this.getUser(email, password);
+
+      return await this.getUser(email, password);
     } finally {
       connection.end();
     }
   }
+
 
   async listUsers(page = 0, limit = 10) {
     const connection = await this.getConnection();
@@ -169,14 +181,58 @@ class DB {
 
   async addDinerOrder(user, order) {
     const connection = await this.getConnection();
+
     try {
-      const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
+      const orderResult = await this.query(
+        connection,
+        `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date)
+        VALUES (?, ?, ?, now())`,
+        [user.id, order.franchiseId, order.storeId]
+      );
+
       const orderId = orderResult.insertId;
+
       for (const item of order.items) {
-        const menuId = await this.getID(connection, 'id', item.menuId, 'menu');
-        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuId, item.description, item.price]);
+        const menuResult = await this.query(
+          connection,
+          `SELECT id, title, price FROM menu WHERE id=?`,
+          [item.menuId]
+        );
+
+        const menuItem = menuResult[0];
+
+        if (!menuItem) {
+          throw new StatusCodeError('Invalid menu item', 400);
+        }
+
+        await this.query(
+          connection,
+          `INSERT INTO orderItem (orderId, menuId, description, price)
+          VALUES (?, ?, ?, ?)`,
+          [
+            orderId,
+            menuItem.id,
+            menuItem.title,
+            menuItem.price
+          ]
+        );
       }
-      return { ...order, id: orderId };
+
+      const verifiedItems = await this.query(
+        connection,
+        `SELECT menuId, description, price
+        FROM orderItem
+        WHERE orderId=?`,
+        [orderId]
+      );
+
+      return {
+        franchiseId: order.franchiseId,
+        storeId: order.storeId,
+        items: verifiedItems,
+        id: orderId
+      };
+
     } finally {
       connection.end();
     }

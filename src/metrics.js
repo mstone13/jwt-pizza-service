@@ -8,7 +8,6 @@ class MetricBuilder {
     this._metrics = [];
   }
 
-  // type: 'sum' for counters that only go up, 'gauge' for values that go up and down
   append(metricPrefix, metricName, metricValue, type = 'sum') {
     const value = Number(metricValue);
     if (!Number.isFinite(value)) return this;
@@ -48,11 +47,16 @@ class Metrics {
     this.authEvents = { success: 0, failure: 0 };
     this.activeUsers = new Map();
     this._timer = null;
+    this.httpResponses = {
+      success: 0,
+      clientError: 0,
+      serverError: 0
+    };
   }
 
 
 sendMetricsPeriodically(period) {
-    if (this._timer) clearInterval(this._timer); // avoid duplicate timers if called twice
+    if (this._timer) clearInterval(this._timer);
  
     this._timer = setInterval(() => {
       try {
@@ -106,11 +110,10 @@ getMetrics(delim = '\n') {
     },
   })
     .then(async (res) => {
-      // fetch does not reject on 4xx/5xx, so check explicitly
       if (!res.ok) {
         console.error('Grafana push failed:', res.status, await res.text());
       } else {
-        console.log('Pushed OK', res.status); // temporary: remove once you've confirmed it works
+        console.log('Pushed OK', res.status); 
       }
     })
     .catch((error) => {
@@ -128,9 +131,22 @@ getMetrics(delim = '\n') {
       this.addActiveUser(req.user.id);
     }
  
-    // 'finish' fires for every response type (send, json, end, sendFile, redirect...)
     res.on('finish', () => {
       this.requestLatency += Date.now() - start;
+
+      const status = res.statusCode;
+
+      if (status >= 200 && status < 300) {
+        this.httpResponses.success += 1;
+      } else if (status >= 400 && status < 500) {
+        this.httpResponses.clientError += 1;
+        console.log(`HTTP Request: ${status} ${req.method} ${req.originalUrl}`);
+      } else if (status >= 500) {
+        this.httpResponses.serverError += 1;
+        console.log(`HTTP Request: ${status} ${req.method} ${req.originalUrl}`);
+      }
+
+      
     });
  
     next();
@@ -157,7 +173,7 @@ loginEvent = (userId, success) => {
   if (success) this.addActiveUser(userId);
 };
 
-  // order event: count, revenue, error, start, end
+  
 orderEvent = (orderEvent) => {
   this.purchase.count += orderEvent.count;
   this.purchase.revenue += orderEvent.revenue;
@@ -168,7 +184,7 @@ orderEvent = (orderEvent) => {
   }
 }
 
-// other metrics functions...
+// other metrics functions...!
 
 httpMetrics(buf) {
   buf.append('pizza_http_latency', 'total', this.requestLatency);
@@ -177,6 +193,10 @@ httpMetrics(buf) {
   Object.keys(this.requests).forEach((httpMethod) => {
     buf.append('pizza_http_requests', `${httpMethod}_total`, this.requests[httpMethod]);
   });
+
+  buf.append('pizza_http_responses', 'success_total', this.httpResponses.success);
+  buf.append('pizza_http_responses', 'client_error_total', this.httpResponses.clientError);
+  buf.append('pizza_http_responses', 'server_error_total', this.httpResponses.serverError);
 }
 
 systemMetrics(buf) {

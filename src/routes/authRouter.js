@@ -75,6 +75,15 @@ authRouter.put(
   '/',
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
+
+    if (typeof password !== 'string' || password.length < 1) {
+      return res.status(400).json({ message: 'password is required' });
+    }
+
+    if (typeof email !== 'string' || email.length < 1) {
+      return res.status(400).json({ message: 'email is required' });
+    }
+    
     try {
       const user = await DB.getUser(email, password);
       const auth = await setAuth(user);
